@@ -1,0 +1,382 @@
+install.packages("sf")
+install.packages("terra")
+install.packages("igraph")
+install.packages("riverconn")
+install.packages("rnaturalearthdata")
+install.packages("tidyterra")
+install.packages("viridis")
+install.packages("elevatr")
+install.packages("ggplot2")
+install.packages('ggspatial')
+install.packages('lwgeom')
+
+
+library(sf)
+library(dplyr)
+library(ggplot2)
+library(igraph)
+library(riverconn)
+library(rnaturalearth)
+library(tidyterra)
+library(viridis)
+library(elevatr)
+library(ggspatial)
+library(lwgeom)
+
+
+
+
+hydrosheds_lev5 <- "C:/Users/cepex/Downloads/hybas_sa_lev01-12_v1c/hybas_sa_lev06_v1c.shp" %>%
+  sf::st_read() %>% 
+  sf::st_make_valid() %>% dplyr::filter(HYBAS_ID==6060016370)
+
+hydrosheds_lev5 %>% st_write("santa_lucia/hydrosheds_basin.shp")
+
+
+hydrorivers_lev5 <- "C:/Users/cepex/Downloads/HydroRIVERS_v10_sa_shp/HydroRIVERS_v10_sa_shp/HydroRIVERS_v10_sa.shp" %>% 
+  sf::st_read() %>% 
+  sf::st_make_valid() %>%
+  st_intersection(hydrosheds_lev5)
+
+hydrorivers_lev5 %>% st_write("santa_lucia/hydrorivers_basin.shp")
+
+
+
+class(hydrosheds_lev5)
+head(hydrosheds_lev5)
+
+plot <- ggplot() + 
+  geom_sf(data = hydrosheds_lev5, aes(fill = SUB_AREA))
+
+world <- rnaturalearth::ne_countries(scale="medium", returnclass="sf") 
+
+bbox <- hydrosheds_lev5 %>% 
+  sf::st_bbox() %>%  
+  sf::st_as_sfc() %>%   
+  sf::st_buffer(1000 * 1000)
+
+neighbors_cropped <- world %>% 
+  sf::st_crop(bbox) %>% 
+  dplyr::select(tlc, geometry)
+
+plot <- ggplot() + 
+  theme_bw() + 
+  geom_sf(data = neighbors_cropped, 
+          fill = "gray30", 
+          color = "gray80", 
+          alpha = 0.5, linewidth = 0.3) + 
+  geom_sf(data = hydrosheds_lev5, aes(fill = SUB_AREA)) + 
+  xlim(-10, 10) + 
+  ylim(35, 50)
+
+hydrosheds_lev10 <- "data/HydroBASINS_sample/sample__hybas_eu_lev10_v1c.shp" %>% 
+  sf::st_read() %>% 
+  sf::st_make_valid()
+
+#####################
+
+
+
+
+
+# -----------------------
+# 1. Cargar cuencas
+# -----------------------
+
+cuencas <- "C:/Users/cepex/Downloads/hybas_sa_lev01-12_v1c/hybas_sa_lev06_v1c.shp" %>% 
+  st_read() %>% 
+  st_make_valid()
+
+# -----------------------
+# 2. Seleccionar cuenca Santa Lucía
+# -----------------------
+
+cuenca_santalucia <- cuencas %>% dplyr::filter(HYBAS_ID == 6060016370)
+# comprobar
+plot(st_geometry(cuenca_santalucia))
+
+# -----------------------
+# 3. Cargar ríos
+# -----------------------
+
+#rios <- "C:/Users/cepex/Downloads/HydroRIVERS_v10_sa_shp/HydroRIVERS_v10_sa_shp/HydroRIVERS_v10_sa.shp" %>% 
+#usamos capa de QGIS corregida para que R entienda que la red este unida 
+
+ rios <- "C:/Users/cepex/Downloads/Rio santa lucia (2)/Rio santa lucia/rios_santa_lucia_disolved.shp"%>% 
+  st_read() %>% 
+  st_make_valid()  %>% 
+  st_set_crs("EPSG:4326")
+# -----------------------
+# 4. Igualar sistema de coordenadas
+# -----------------------
+
+rios <- st_transform(rios, st_crs(cuenca_santalucia))
+
+# -----------------------
+# 5. Recortar ríos a la cuenca
+# -----------------------
+
+rios_recortados <- st_intersection(rios, cuenca_santalucia)
+rios_recortados <- st_simplify(rios_recortados, dTolerance = 0.0001)
+rios_recortados <- rios_recortados %>%
+  filter(UPLAND_SKM > 10)
+
+# -----------------------
+# 6. Cargar vertidos
+# -----------------------
+
+vertidos <- st_read("C:/Users/cepex/Downloads/control-de-vertidos/c005Point.shp")
+
+vertidos_filtrado <- vertidos %>% 
+  filter(tipo_verti %in% c("domestico","industrial"))
+
+# -----------------------
+# 7. Igualar CRS
+# -----------------------
+
+vertidos_filtrado <- st_transform(vertidos_filtrado, st_crs(cuenca_santalucia))
+
+# -----------------------
+# 8. Recortar vertidos
+# -----------------------
+
+vertidos_recortados <- st_intersection(vertidos_filtrado, cuenca_santalucia)
+
+# -----------------------
+# 9. Mapa final
+# -----------------------
+
+ggplot() +
+  
+  geom_sf(data = cuenca_santalucia,
+          fill = NA,
+          color = "black",
+          linewidth = 0.8) +
+  
+  geom_sf(data = rios_recortados,
+          color = "blue4",
+          linewidth = 0.5,
+          alpha = 0.7) +
+  
+  geom_sf(data = vertidos_recortados,
+          aes(color = tipo_verti),
+          size = 2) +
+  
+  scale_color_manual(values = c(
+    "domestico" = "chocolate2",
+    "industrial" = "chocolate2"
+  )) +
+  
+  theme_minimal() +
+  theme(legend.position = "none")
+
+
+
+
+
+
+
+
+
+# -----------------------
+# solo grafo usando nodos como uniones de links
+# -----------------------
+
+
+
+shape_river_simple <- rios_recortados %>%
+  st_as_sf %>%
+  st_union()
+
+river_to_points <- shape_river_simple  %>%
+  st_as_sf() %>%
+  st_cast("POINT") %>%
+  mutate(id = 1:nrow(.))
+
+
+joins_selection <- river_to_points %>%
+  st_equals() %>%
+  Filter(function(x){length(x) > 2}, .) %>%
+  lapply(., FUN = min) %>%
+  unlist() %>%
+  unique()
+
+river_joins <- river_to_points %>% 
+  filter(id %in% joins_selection)
+
+
+
+shape_river_simplified <- lwgeom::st_split(shape_river_simple, river_joins) %>%
+  st_collection_extract(.,"LINESTRING") %>%
+  data.frame(id = 1:length(.), geometry = .) %>%
+  st_as_sf() %>%
+  mutate(length = st_length(.))
+
+
+
+plot <- ggplot() +
+  coord_fixed() +
+  ggspatial::layer_spatial(shape_river_simplified, aes(color = id))+
+  scale_color_viridis(direction = -1, name= "Reach ID") +
+  ggspatial::layer_spatial(river_joins, shape = 1)+
+  theme_minimal() +
+  theme(legend.position = "bottom")+
+  labs(caption = "Hollow points are the position of the junctions")
+
+print(plot) 
+
+
+
+
+# -----------------------
+# metemos las plantas de tratamiento/dams/"represas"
+# -----------------------
+
+source("C:/Users/cepex/Downloads/riverconn_course-main/riverconn_course-main/functions_network_creation.R")
+
+# plantas de tratamiento a 1000 metros o menos del río
+
+
+shape_river_simple <- rios_recortados
+names(shape_river_simple)
+
+dams_to_points <- vertidos_recortados
+dams_snapped <- snap_to_river(dams_to_points,
+                              shape_river_simple %>% st_sf(),
+                              max_dist = 1000)
+
+#dams_snapped_reduced <- dams_snapped[
+# st_contains(shape_river_simple %>% st_sf(), 
+#             dams_snapped, prepared = FALSE)[[1]],]
+dams_snapped_reduced <- dams_snapped
+
+st_distance(dams_snapped_reduced, shape_river_simple) %>% sum
+
+
+
+
+plot <- ggplot() +
+  coord_fixed() +
+  ggspatial::layer_spatial(shape_river_simple, color = "gray70")+
+  ggspatial::layer_spatial(dams_snapped_reduced, shape = 1) +
+  theme_minimal() +
+  theme(legend.position = "bottom")+
+  ggspatial::annotation_north_arrow(location = "br")+
+  ggspatial::annotation_scale(location = "bl", style = "ticks") +
+  labs(caption = "Hollow points are the position of the dams")
+
+
+print(plot)
+
+
+
+
+
+
+
+
+
+
+
+
+# -----------------------
+# Integramos grafo inicial con las represas
+# -----------------------
+
+
+
+network_links <- rbind(
+  #mutate(type = "dam", id_barrier = id_dam) %>%
+  #dplyr::select(type, id_barrier, pass_u, pass_d),
+  river_joins %>% mutate(type = "joint") %>%
+    dplyr::select(type) %>%
+    mutate(id_barrier = NA, pass_u = NA, pass_d = NA) %>%
+    rename(geometry = x)) %>%
+  mutate(id_links = 1:nrow(.))
+
+network_links %>% 
+  st_write("data/dams_ebro/network_links.shp", delete_dsn = TRUE)
+
+
+
+river_net_simplified <- lwgeom::st_split(shape_river_simple, network_links) %>%
+  st_collection_extract(.,"LINESTRING") %>%
+  data.frame(NodeID = 1:length(.), geometry = .) %>%
+  st_as_sf() %>%
+  mutate(length = st_length(.)) %>%
+  #st_join(., shape_river_small, join = st_is_within_distance, dist = 0.01 ) %>% 
+  group_by(NodeID) %>%
+  slice(which.max(UPLAND_SKM)) %>% 
+  ungroup()
+
+plot <- ggplot() +
+  coord_fixed() +
+  ggspatial::layer_spatial(river_net_simplified, color = "gray70")+
+  ggspatial::layer_spatial(network_links, aes(shape = type, color = type ))+
+  scale_shape_manual(name = "Splitting points", values=c("dam" =16,"joint" = 23))+
+  scale_color_manual(name = "Splitting points", values=c("dam" ='black',"joint" = 'orange'))
+
+  theme_minimal() +
+  ggspatial::annotation_scale(location = "bl", style = "ticks")
+
+print(plot)
+
+
+
+
+
+
+
+
+
+
+
+# Creación de objeto igraph
+
+river_net_simplified$NodeID <- 1:nrow(river_net_simplified)
+
+outlet <- river_net_simplified$NodeID[river_net_simplified$DIST_DN_KM == 0 ]
+
+river_graph <- create_network(network_links, river_net_simplified, outlet)
+
+river_graph %>% 
+  saveRDS("data/river_graph/river_graph.rds")
+
+river_net_simplified %>% 
+  st_write("data/river_graph/river_net_simplified.shp", delete_dsn = TRUE, quiet = TRUE)
+
+
+
+
+
+
+
+
+#Data preprocessing
+
+river_graph <- read_rds('data/river_graph/river_graph.rds')
+
+river_net_simplified <- st_read("data/river_graph/river_net_simplified.shp", 
+                                quiet = TRUE) %>% 
+  dplyr::mutate(name = as.character(NodeID))
+
+dams_shp <- st_read("data/dams_ebro/network_links.shp", quiet = TRUE) %>%
+  dplyr::mutate(id_barrier = as.character(id_barrier)) %>%
+  dplyr::filter(type =="dam")
+
+outlet <- river_net_simplified$NodeID[river_net_simplified$DIST_DN_KM == 0 ]
+
+
+
+
+
+
+# We calculate the Carchment Connectivity Index 
+# and then play around with the function parameters.
+
+river_graph
+g <- river_graph
+index_calculation(graph = g, 
+                  weight = "length",
+                  B_ij_flag = FALSE, 
+                  index_type = "full")$index
